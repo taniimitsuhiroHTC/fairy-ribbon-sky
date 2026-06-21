@@ -3,6 +3,7 @@
 const canvas = document.getElementById("gameCanvas");
 const ctx = canvas.getContext("2d");
 const scoreEl = document.getElementById("score");
+const stageEl = document.getElementById("stage");
 const heartsEl = document.getElementById("hearts");
 const timeEl = document.getElementById("timeLeft");
 const magicRing = document.getElementById("magicRing");
@@ -12,14 +13,19 @@ const startPanel = document.getElementById("startPanel");
 const startButton = document.getElementById("startButton");
 const startCopy = document.getElementById("startCopy");
 
+const params = new URLSearchParams(window.location.search);
+const stageDuration = params.has("fast") ? 1 : 60;
+
 const world = {
   width: 720,
   height: 1280,
   dpr: 1,
   time: 0,
+  stageTime: 0,
+  stage: 1,
   running: false,
   ended: false,
-  duration: 60,
+  duration: stageDuration,
   score: 0,
   magic: 0,
   shake: 0,
@@ -94,17 +100,27 @@ function startGame() {
   world.running = true;
   world.ended = false;
   world.time = 0;
+  world.stageTime = 0;
+  world.stage = 1;
   world.score = 0;
   world.magic = 15;
+  beginStage(true);
+}
+
+function beginStage(resetPlayer) {
+  world.running = true;
+  world.ended = false;
+  world.stageTime = 0;
   world.shake = 0;
-  world.spawn = 0.55;
+  world.spawn = Math.max(0.3, 0.7 - world.stage * 0.05);
   world.prizeSpawn = 0.35;
   world.shotTimer = 0;
   world.bullets = [];
   world.hazards = [];
   world.prizes = [];
   world.particles = [];
-  player.lives = 3;
+  if (resetPlayer) player.lives = 3;
+  else player.lives = Math.min(3, player.lives + 1);
   player.invincible = 1.25;
   player.x = world.width * 0.5;
   player.y = world.height * 0.78;
@@ -116,18 +132,29 @@ function startGame() {
   updateHud();
 }
 
+function completeStage() {
+  world.running = false;
+  world.ended = true;
+  const nextStage = world.stage + 1;
+  startButton.textContent = `Stage ${nextStage}`;
+  startCopy.textContent = `Stage ${world.stage} clear! スコア ${world.score}。次は黒雲がもっと速く、トゲも増えます。`;
+  startPanel.classList.remove("hidden");
+}
+
 function finishGame() {
   world.running = false;
   world.ended = true;
-  const stars = Math.max(1, Math.min(6, Math.floor(world.score / 180)));
-  startCopy.textContent = `スコア ${world.score}。おとぎの空に星が ${stars} 個咲きました。`;
+  const stars = Math.max(1, Math.min(6, Math.floor(world.score / 240)));
+  startButton.textContent = "Retry";
+  startCopy.textContent = `Stage ${world.stage} まで到達。スコア ${world.score}。おとぎの空に星が ${stars} 個咲きました。`;
   startPanel.classList.remove("hidden");
 }
 
 function updateHud() {
   scoreEl.textContent = String(world.score);
+  stageEl.textContent = String(world.stage);
   heartsEl.textContent = "♡ ".repeat(player.lives).trim();
-  timeEl.textContent = String(Math.max(0, Math.ceil(world.duration - world.time)));
+  timeEl.textContent = String(Math.max(0, Math.ceil(world.duration - world.stageTime)));
   const magic = Math.floor(world.magic);
   magicText.textContent = String(magic);
   magicRing.style.setProperty("--magic", magic);
@@ -154,20 +181,22 @@ function castMagic() {
 }
 
 function spawnHazard() {
+  const stagePressure = Math.min(0.24, (world.stage - 1) * 0.055);
   const roll = Math.random();
-  const type = roll > 0.84 ? "vine" : roll > 0.72 ? "moon" : "cloud";
+  const type = roll > 0.86 - stagePressure ? "vine" : roll > 0.72 - stagePressure * 0.5 ? "moon" : "cloud";
   const r = type === "vine" ? rand(24, 34) : type === "moon" ? rand(24, 32) : rand(28, 43);
+  const speedBonus = (world.stage - 1) * 34 + world.stageTime * 1.2;
   world.hazards.push({
     type,
     x: rand(52, world.width - 52),
     y: -70,
     baseX: rand(52, world.width - 52),
     r,
-    vy: rand(120, 185) + world.time * 2,
-    drift: rand(18, 54),
-    wave: rand(1.1, 2.4),
+    vy: rand(120, 185) + speedBonus,
+    drift: rand(18, 54) + (world.stage - 1) * 4,
+    wave: rand(1.1, 2.4) + (world.stage - 1) * 0.08,
     phase: rand(0, Math.PI * 2),
-    hp: type === "vine" ? 2 : 1,
+    hp: type === "vine" ? 2 + Math.floor((world.stage - 1) / 3) : world.stage >= 4 && type === "cloud" && Math.random() > 0.72 ? 2 : 1,
   });
 }
 
@@ -210,7 +239,10 @@ function damagePlayer() {
 }
 
 function update(dt) {
-  world.time += world.running ? dt : 0;
+  if (world.running) {
+    world.time += dt;
+    world.stageTime += dt;
+  }
 
   for (const star of world.lanes) {
     star.y += star.speed * dt;
@@ -232,8 +264,8 @@ function update(dt) {
 
   if (!world.running) return;
 
-  if (world.time >= world.duration) {
-    finishGame();
+  if (world.stageTime >= world.duration) {
+    completeStage();
     return;
   }
 
@@ -255,13 +287,19 @@ function update(dt) {
   world.spawn -= dt;
   if (world.spawn <= 0) {
     spawnHazard();
-    world.spawn = Math.max(0.38, 0.88 - world.time * 0.008);
+    const stageInterval = 0.88 - (world.stage - 1) * 0.095 - world.stageTime * 0.004;
+    world.spawn = Math.max(0.2, stageInterval);
+    if (world.stage >= 3 && Math.random() < Math.min(0.12, (world.stage - 2) * 0.03)) {
+      setTimeout(() => {
+        if (world.running) spawnHazard();
+      }, 130);
+    }
   }
 
   world.prizeSpawn -= dt;
   if (world.prizeSpawn <= 0) {
     spawnPrize();
-    world.prizeSpawn = rand(0.55, 1.1);
+    world.prizeSpawn = rand(0.62, 1.2 + Math.min(0.55, world.stage * 0.07));
   }
 
   for (const bullet of world.bullets) {
@@ -647,7 +685,7 @@ canvas.addEventListener("pointercancel", () => {
 window.addEventListener("keydown", (event) => {
   if (event.key === "Enter" || event.key === " ") {
     event.preventDefault();
-    if (!world.running) startGame();
+    if (!world.running) advanceFromPanel();
   }
   if (event.key === "Shift") castMagic();
   const step = 32;
@@ -657,7 +695,16 @@ window.addEventListener("keydown", (event) => {
   if (event.key === "ArrowDown") player.targetY += step;
 });
 
-startButton.addEventListener("click", startGame);
+function advanceFromPanel() {
+  if (world.ended && player.lives > 0 && world.stageTime >= world.duration) {
+    world.stage += 1;
+    beginStage(false);
+    return;
+  }
+  startGame();
+}
+
+startButton.addEventListener("click", advanceFromPanel);
 magicButton.addEventListener("click", castMagic);
 window.addEventListener("resize", resize);
 
